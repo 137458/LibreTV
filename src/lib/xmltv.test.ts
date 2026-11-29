@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { gzipSync } from 'node:zlib';
 import { currentAndNext, parseXmltv, parseXmltvTime } from './xmltv';
+import type { EpgProgram } from './types';
 
 // 固定「当前时间」：2024-06-01T12:00:00Z
 const NOW = Date.UTC(2024, 5, 1, 12, 0, 0);
@@ -54,8 +55,8 @@ describe('parseXmltvTime', () => {
 });
 
 describe('parseXmltv', () => {
-  it('解析明文 XML 并按频道索引、排序、裁剪窗口', () => {
-    const map = parseXmltv(SAMPLE, 24 * 60 * 60 * 1000, NOW);
+  it('解析明文 XML 并按频道索引、排序、裁剪窗口', async () => {
+    const map = await parseXmltv(SAMPLE, 24 * 60 * 60 * 1000, NOW);
     const cctv1 = map.get('cctv1')!;
     expect(cctv1).toHaveLength(3); // 已播完的被裁剪；午夜场在 24h 窗口内保留
     expect(cctv1.map((p) => p.title)).toEqual(['新闻30分', '电视剧: 焦点访谈', '午夜场']);
@@ -65,41 +66,44 @@ describe('parseXmltv', () => {
     }
   });
 
-  it('CDATA 与描述解析', () => {
-    const map = parseXmltv(SAMPLE, undefined, NOW);
+  it('CDATA 与描述解析', async () => {
+    const map = await parseXmltv(SAMPLE, undefined, NOW);
     expect(map.get('cctv1')![1].title).toBe('电视剧: 焦点访谈');
     expect(map.get('cctv1')![0].desc).toBe('午间新闻');
   });
 
-  it('窗口外的未来节目被裁剪', () => {
-    const map = parseXmltv(SAMPLE, 60 * 60 * 1000, NOW); // 只看 [12:00, 13:00)
+  it('窗口外的未来节目被裁剪', async () => {
+    const map = await parseXmltv(SAMPLE, 60 * 60 * 1000, NOW); // 只看 [12:00, 13:00)
     const cctv1 = map.get('cctv1')!;
     // 焦点访谈 14:00 开始，在窗口外
     expect(cctv1.map((p) => p.title)).toEqual(['新闻30分']);
   });
 
-  it('解析 gzip 压缩内容', () => {
+  it('解析 gzip 压缩内容', async () => {
     const compressed = gzipSync(Buffer.from(SAMPLE, 'utf8'));
     expect(compressed[0]).toBe(0x1f);
     expect(compressed[1]).toBe(0x8b);
-    const map = parseXmltv(compressed, undefined, NOW);
+    const map = await parseXmltv(compressed, undefined, NOW);
     expect(map.get('cctv1')).toHaveLength(3);
     expect(map.get('cctv5')).toHaveLength(1);
   });
 
-  it('Buffer 明文输入同样可解析', () => {
-    const map = parseXmltv(Buffer.from(SAMPLE, 'utf8'), undefined, NOW);
+  it('Buffer 明文输入同样可解析', async () => {
+    const map = await parseXmltv(Buffer.from(SAMPLE, 'utf8'), undefined, NOW);
     expect(map.size).toBe(2);
   });
 
-  it('空输入与畸形内容不抛错', () => {
-    expect(parseXmltv('', undefined, NOW).size).toBe(0);
-    expect(parseXmltv('<tv><programme channel="x" start="bad" stop="bad"><title>t</title></programme></tv>', undefined, NOW).size).toBe(0);
+  it('空输入与畸形内容不抛错', async () => {
+    expect((await parseXmltv('', undefined, NOW)).size).toBe(0);
+    expect((await parseXmltv('<tv><programme channel="x" start="bad" stop="bad"><title>t</title></programme></tv>', undefined, NOW)).size).toBe(0);
   });
 });
 
 describe('currentAndNext', () => {
-  const programs = parseXmltv(SAMPLE, undefined, NOW).get('cctv1')!;
+  let programs: EpgProgram[] = [];
+  beforeAll(async () => {
+    programs = (await parseXmltv(SAMPLE, undefined, NOW)).get('cctv1')!;
+  });
 
   it('正确定位当前与下一个节目', () => {
     const { current, next } = currentAndNext(programs, NOW);

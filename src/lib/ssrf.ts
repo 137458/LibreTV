@@ -1,4 +1,27 @@
-import dns from 'node:dns/promises';
+/**
+ * 通过 DNS-over-HTTPS 解析主机名。
+ *
+ * Edge 运行时没有 node:dns，改用 Cloudflare 的 DoH JSON API
+ *（https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/）。
+ * 只取 A(1)/AAAA(28) 记录；CNAME 链由解析器在 Answer 中一并返回。
+ */
+async function resolveHostIPs(hostname: string): Promise<string[]> {
+  const ips: string[] = [];
+  await Promise.allSettled(
+    (['A', 'AAAA'] as const).map(async (type) => {
+      const res = await fetch(
+        `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`,
+        { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(5000) }
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { Answer?: { type?: number; data?: string }[] };
+      for (const a of data.Answer ?? []) {
+        if ((a.type === 1 || a.type === 28) && typeof a.data === 'string') ips.push(a.data);
+      }
+    })
+  );
+  return ips;
+}
 
 /** 判断 IP 是否为私有/回环/链路本地/保留地址（SSRF 防护） */
 export function isPrivateIP(ip: string): boolean {
@@ -37,8 +60,8 @@ export async function isBlockedByDNS(urlString: string): Promise<boolean> {
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':')) {
       return isPrivateIP(hostname);
     }
-    const result = await dns.lookup(hostname, { all: true });
-    return result.some((r) => isPrivateIP(r.address));
+    const ips = await resolveHostIPs(hostname);
+    return ips.some((ip) => isPrivateIP(ip));
   } catch {
     return false; // 解析失败不阻断，交给后续请求处理
   }

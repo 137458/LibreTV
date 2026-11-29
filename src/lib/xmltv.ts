@@ -1,5 +1,15 @@
-import { gunzipSync } from 'node:zlib';
 import type { EpgProgram } from './types';
+
+/**
+ * gzip 解压。Edge 运行时没有 node:zlib，改用 Web 标准的 DecompressionStream。
+ * 仅在 Buffer 以 gzip 魔数（1f 8b）开头时调用。
+ */
+async function gunzipToString(content: Buffer): Promise<string> {
+  const stream = new Response(content as unknown as BodyInit).body!.pipeThrough(
+    new DecompressionStream('gzip')
+  );
+  return new Response(stream).text();
+}
 
 /**
  * XMLTV 节目单解析。
@@ -72,16 +82,16 @@ function extractAttrs(attrText: string): Record<string, string> {
  * 解析 XMLTV 内容。string 直接入扫描；Buffer 自动识别 gzip（1f 8b 魔数）解压。
  * 只保留 `[now, now + windowMs]` 窗口内的节目，按频道分组并按开播时间排序。
  */
-export function parseXmltv(
+export async function parseXmltv(
   content: string | Buffer,
   windowMs: number = DEFAULT_WINDOW_MS,
   now: number = Date.now()
-): Map<string, EpgProgram[]> {
+): Promise<Map<string, EpgProgram[]>> {
   let text: string;
   if (Buffer.isBuffer(content)) {
     text =
       content.length >= 2 && content[0] === 0x1f && content[1] === 0x8b
-        ? gunzipSync(content).toString('utf8')
+        ? await gunzipToString(content)
         : content.toString('utf8');
   } else {
     text = content;
