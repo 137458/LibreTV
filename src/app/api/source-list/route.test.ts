@@ -45,8 +45,8 @@ async function readJson(res: Response): Promise<SubPayload> {
   return (await res.json()) as SubPayload;
 }
 
-function makeRequest(subUrl = 'https://feed.example.com/subscription.json'): Request {
-  const { token } = signSession();
+async function makeRequest(subUrl = 'https://feed.example.com/subscription.json'): Promise<Request> {
+  const { token } = await signSession();
   const sp = new URLSearchParams({ url: subUrl });
   return new Request(`https://local.test/api/source-list?${sp.toString()}`, {
     headers: { cookie: `${SESSION_COOKIE}=${token}` },
@@ -77,7 +77,7 @@ describe('GET /api/source-list', () => {
       lives: [{ name: '直播', type: 0, url: 'https://live.example.com/list.m3u' }],
     };
 
-    const res = await GET(makeRequest());
+    const res = await GET(await makeRequest());
     const data = await readJson(res);
 
     expect(res.status).toBe(200);
@@ -93,7 +93,7 @@ describe('GET /api/source-list', () => {
       liveSources: [{ name: '直播', url: 'https://live.example.com/list.m3u' }],
     };
 
-    const res = await GET(makeRequest());
+    const res = await GET(await makeRequest());
     const data = await readJson(res);
 
     expect(res.status).toBe(200);
@@ -104,7 +104,7 @@ describe('GET /api/source-list', () => {
   it('全部为 Spider 时返回可读错误并带原因计数', async () => {
     state.body = { sites: [{ name: '蜘蛛A', type: 3, api: 'csp_AppYs' }] };
 
-    const res = await GET(makeRequest());
+    const res = await GET(await makeRequest());
     const data = await readJson(res);
 
     expect(res.status).toBe(400);
@@ -115,7 +115,7 @@ describe('GET /api/source-list', () => {
     state.body = { sites: [{ name: '内网源', type: 1, api: 'https://192.168.1.2/api.php/provide/vod' }] };
     state.proxyAllowed = () => false;
 
-    const res = await GET(makeRequest());
+    const res = await GET(await makeRequest());
     const data = await readJson(res);
 
     expect(res.status).toBe(400);
@@ -132,7 +132,7 @@ describe('GET /api/source-list', () => {
     };
     state.proxyAllowed = (url) => !url.includes('192.168');
 
-    const res = await GET(makeRequest());
+    const res = await GET(await makeRequest());
     const data = await readJson(res);
 
     expect(res.status).toBe(200);
@@ -147,7 +147,7 @@ describe('GET /api/source-list', () => {
     };
     state.liveAllowed = false;
 
-    const res = await GET(makeRequest());
+    const res = await GET(await makeRequest());
     const data = await readJson(res);
 
     expect(res.status).toBe(200);
@@ -164,7 +164,7 @@ describe('GET /api/source-list', () => {
       '}',
     ].join('\n');
 
-    const res = await GET(makeRequest());
+    const res = await GET(await makeRequest());
     const data = await readJson(res);
 
     expect(res.status).toBe(200);
@@ -174,7 +174,7 @@ describe('GET /api/source-list', () => {
   it('上游返回 HTML 等非 JSON 内容时给出可读错误', async () => {
     state.rawText = '<html>403 Forbidden</html>';
 
-    const res = await GET(makeRequest());
+    const res = await GET(await makeRequest());
     const data = await readJson(res);
 
     expect(res.status).toBe(400);

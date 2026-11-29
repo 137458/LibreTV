@@ -22,10 +22,10 @@ vi.mock('@/lib/source-list-publish', () => ({
   }),
 }));
 
-function makeRequest(body: unknown, options?: { authenticated?: boolean }): Request {
+async function makeRequest(body: unknown, options?: { authenticated?: boolean }): Promise<Request> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (options?.authenticated !== false) {
-    headers.cookie = `${SESSION_COOKIE}=${signSession().token}`;
+    headers.cookie = `${SESSION_COOKIE}=${(await signSession()).token}`;
   }
   return new Request('https://local.test/api/publish', {
     method: 'POST',
@@ -45,24 +45,24 @@ beforeEach(() => {
 
 describe('POST /api/publish', () => {
   it('未登录直接被守卫拦下', async () => {
-    const res = await POST(makeRequest({ sources: [] }, { authenticated: false }));
+    const res = await POST(await makeRequest({ sources: [] }, { authenticated: false }));
     expect(res.status).toBe(401);
   });
 
   it('请求体不是合法 JSON 时返回 400', async () => {
-    const res = await POST(makeRequest('not json'));
+    const res = await POST(await makeRequest('not json'));
     expect(res.status).toBe(400);
   });
 
   it('没有任何可用源时返回 400，且不触达粘贴板', async () => {
-    const res = await POST(makeRequest({ sources: [], liveSources: [] }));
+    const res = await POST(await makeRequest({ sources: [], liveSources: [] }));
     expect(res.status).toBe(400);
     expect(state.publishedText).toBeNull();
   });
 
   it('只透出白名单字段：未知键与非 http 地址一律剔除', async () => {
     const res = await POST(
-      makeRequest({
+      await makeRequest({
         name: '我的源',
         sources: [
           { name: 'A', url: 'https://a.example.com/api.php/provide/vod', evil: 'should-not-appear' },
@@ -84,7 +84,7 @@ describe('POST /api/publish', () => {
 
   it('成功时返回链接、来源与条数统计', async () => {
     const res = await POST(
-      makeRequest({
+      await makeRequest({
         sources: [{ name: 'A', url: 'https://a.example.com/api.php/provide/vod' }],
         liveSources: [{ name: 'L', url: 'https://live.example.com/tv.m3u' }],
       })
@@ -100,7 +100,7 @@ describe('POST /api/publish', () => {
 
   it('发布器全部失败时返回 502 并透出原因', async () => {
     state.fail = true;
-    const res = await POST(makeRequest({ sources: [{ name: 'A', url: 'https://a.example.com/x' }] }));
+    const res = await POST(await makeRequest({ sources: [{ name: 'A', url: 'https://a.example.com/x' }] }));
     expect(res.status).toBe(502);
     await expect(res.json()).resolves.toMatchObject({ error: expect.stringContaining('paste.rs') });
   });

@@ -39,8 +39,8 @@ function mockUpstream(): { fn: ReturnType<typeof vi.fn> } {
   return { fn };
 }
 
-function makeRequest(urls: string[], stream: boolean): Request {
-  const { token } = signSession();
+async function makeRequest(urls: string[], stream: boolean): Promise<Request> {
+  const { token } = await signSession();
   return new Request(`https://local.test/api/live/probe${stream ? '?stream=1' : ''}`, {
     method: 'POST',
     headers: {
@@ -72,7 +72,7 @@ afterEach(() => {
 describe('POST /api/live/probe', () => {
   it('stream=1 以 NDJSON 逐条返回，并解析 master 的 CODECS', async () => {
     mockUpstream();
-    const res = await POST(makeRequest(['https://iptv.test/master.m3u8'], true));
+    const res = await POST(await makeRequest(['https://iptv.test/master.m3u8'], true));
     expect(res.headers.get('content-type')).toContain('application/x-ndjson');
 
     const lines = await readNdjson(res);
@@ -87,7 +87,7 @@ describe('POST /api/live/probe', () => {
 
   it('非流式请求保持原有 JSON 结构（向后兼容）', async () => {
     mockUpstream();
-    const res = await POST(makeRequest(['https://iptv.test/master.m3u8?json=1'], false));
+    const res = await POST(await makeRequest(['https://iptv.test/master.m3u8?json=1'], false));
     const data = (await res.json()) as { results: Record<string, unknown>[] };
     expect(data.results).toHaveLength(1);
     expect(data.results[0]).toMatchObject({ ok: true, level: 'segment' });
@@ -95,7 +95,7 @@ describe('POST /api/live/probe', () => {
 
   it('返回 HTML 的伪 m3u8 判为不可用', async () => {
     mockUpstream();
-    const res = await POST(makeRequest(['https://fake.test/fake-page.m3u8'], true));
+    const res = await POST(await makeRequest(['https://fake.test/fake-page.m3u8'], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(false);
     expect(String(line.error)).toContain('不是有效的 m3u8');
@@ -103,7 +103,7 @@ describe('POST /api/live/probe', () => {
 
   it('返回 HTML 的伪直链判为不可用（content-type 校验）', async () => {
     mockUpstream();
-    const res = await POST(makeRequest(['https://fake.test/fake-stream.flv'], true));
+    const res = await POST(await makeRequest(['https://fake.test/fake-stream.flv'], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(false);
     expect(String(line.error)).toContain('不是流媒体');
@@ -113,13 +113,13 @@ describe('POST /api/live/probe', () => {
     const { fn } = mockUpstream();
     const url = 'https://iptv.test/master.m3u8?cache-check=1';
     // 必须读完流（读到 controller.close）才能确保首轮探测已完成
-    const first = await POST(makeRequest([url], true));
+    const first = await POST(await makeRequest([url], true));
     const [firstLine] = await readNdjson(first);
     expect(firstLine.ok).toBe(true);
     const callsAfterFirst = fn.mock.calls.length;
     expect(callsAfterFirst).toBeGreaterThan(0);
 
-    const res = await POST(makeRequest([url], true));
+    const res = await POST(await makeRequest([url], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(fn.mock.calls.length).toBe(callsAfterFirst);
@@ -142,7 +142,7 @@ describe('POST /api/live/probe', () => {
         });
       })
     );
-    const res = await POST(makeRequest(['https://tv.test/channel/expired?token=x'], true));
+    const res = await POST(await makeRequest(['https://tv.test/channel/expired?token=x'], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(false);
     expect(String(line.error)).toContain('错误占位');
@@ -165,7 +165,7 @@ describe('POST /api/live/probe', () => {
         return new Response('x', { status: 206, headers: { 'content-type': 'video/mp2t' } });
       })
     );
-    const res = await POST(makeRequest(['https://cdn.ok.test/entry?token=x'], true));
+    const res = await POST(await makeRequest(['https://cdn.ok.test/entry?token=x'], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(line.level).toBe('segment');
@@ -179,7 +179,7 @@ describe('POST /api/live/probe', () => {
         headers: { 'content-type': 'video/mp4' },
       }))
     );
-    const res = await POST(makeRequest(['https://direct.test/live/stream?id=1'], true));
+    const res = await POST(await makeRequest(['https://direct.test/live/stream?id=1'], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(line.level).toBe('head');
@@ -213,7 +213,7 @@ describe('POST /api/live/probe', () => {
       })
     );
 
-    const res = await POST(makeRequest(['https://newest.test/live/index.m3u8'], true));
+    const res = await POST(await makeRequest(['https://newest.test/live/index.m3u8'], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(line.level).toBe('segment');
@@ -249,7 +249,7 @@ describe('POST /api/live/probe', () => {
       })
     );
 
-    const res = await POST(makeRequest(['https://range.test/live/master.m3u8'], true));
+    const res = await POST(await makeRequest(['https://range.test/live/master.m3u8'], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(true);
     expect(line.level).toBe('segment');
@@ -268,7 +268,7 @@ describe('POST /api/live/probe', () => {
   it('未开启 LIVE_ALLOW_PRIVATE 时拒绝内网地址', async () => {
     mockUpstream();
     delete process.env.LIVE_ALLOW_PRIVATE;
-    const res = await POST(makeRequest(['http://127.0.0.1:8080/live.m3u8'], true));
+    const res = await POST(await makeRequest(['http://127.0.0.1:8080/live.m3u8'], true));
     const [line] = await readNdjson(res);
     expect(line.ok).toBe(false);
     expect(String(line.error)).toContain('允许范围');
@@ -281,7 +281,7 @@ describe('POST /api/live/probe', () => {
       vi.fn(async () => jsonRes(MASTER, 'application/vnd.apple.mpegurl'))
     );
     try {
-      const res = await POST(makeRequest(['http://192.168.1.10:8080/iptv/master.m3u8'], true));
+      const res = await POST(await makeRequest(['http://192.168.1.10:8080/iptv/master.m3u8'], true));
       const [line] = await readNdjson(res);
       expect(line.ok).toBe(true);
     } finally {

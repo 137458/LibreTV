@@ -1,5 +1,3 @@
-import crypto from 'node:crypto';
-
 /**
  * 会话鉴权：httpOnly cookie + HMAC 签名。
  *
@@ -7,6 +5,10 @@ import crypto from 'node:crypto';
  * - 页面源码不再下发 sha256(password)，前端拿不到任何可重放的凭证；
  * - 兼容模式「哈希即凭证」被彻底移除；
  * - 登录接口只接受 POST body，不再把明文密码放 query。
+ *
+ * Edge 运行时没有 node:crypto，改用 Web Crypto（crypto.subtle）。
+ * 输出与 Node 版完全一致（SHA-256 hex / HMAC-SHA-256 hex），
+ * 已签发的会话 token（`<expiresAtMs>.<hmac>`）继续有效。
  */
 
 export const SESSION_COOKIE = 'ltv_session';
@@ -20,49 +22,76 @@ export function isPasswordConfigured(): boolean {
   return getPassword().length > 0;
 }
 
-function getSecret(): string {
-  if (process.env.PROXY_SECRET) return process.env.PROXY_SECRET;
-  return crypto.createHash('sha256').update(getPassword() + ':libretv::session-salt').digest('hex');
+const te = new TextEncoder();
+
+function hex(buf: ArrayBuffer): string {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function hmac(payload: string): string {
-  return crypto.createHmac('sha256', getSecret()).update(payload).digest('hex');
+async function sha256Hex(input: string): Promise<string> {
+  return hex(await crypto.subtle.digest('SHA-256', te.encode(input)));
+}
+
+async function hmacSha256Hex(secret: string, payload: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    te.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  return hex(await crypto.subtle.sign('HMAC', key, te.encode(payload)));
+}
+
+/** 恒定时间比较（避免时序泄漏） */
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function getSecret(): Promise<string> {
+  if (process.env.PROXY_SECRET) return process.env.PROXY_SECRET;
+  return sha256Hex(getPassword() + ':libretv::session-salt');
+}
+
+async function hmac(payload: string): Promise<string> {
+  return hmacSha256Hex(await getSecret(), payload);
 }
 
 /** 生成签名会话 token：`<expiresAtMs>.<hmac>` */
-export function signSession(): { token: string; expiresAt: number } {
+export async function signSession(): Promise<{ token: string; expiresAt: number }> {
   const expiresAt = Date.now() + SESSION_TTL_MS;
   const payload = String(expiresAt);
-  return { token: `${payload}.${hmac(payload)}`, expiresAt };
+  return { token: `${payload}.${await hmac(payload)}`, expiresAt };
 }
 
 /** 校验会话 token 的签名与有效期 */
-export function verifySession(token: string | undefined | null): boolean {
+export async function verifySession(token: string | undefined | null): Promise<boolean> {
   if (!token) return false;
   const dot = token.lastIndexOf('.');
   if (dot <= 0) return false;
   const payload = token.slice(0, dot);
   const sig = token.slice(dot + 1);
-  const expected = hmac(payload);
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  const expected = await hmac(payload);
+  if (!timingSafeEqualHex(sig, expected)) return false;
   const expiresAt = parseInt(payload, 10);
   if (!Number.isFinite(expiresAt)) return false;
   return Date.now() < expiresAt;
 }
 
 /** 恒定时间比较密码（比较 sha256 摘要避免长度泄漏） */
-export function checkPassword(input: string): boolean {
+export async function checkPassword(input: string): Promise<boolean> {
   const password = getPassword();
   if (!password) return false;
-  const a = crypto.createHash('sha256').update(input).digest();
-  const b = crypto.createHash('sha256').update(password).digest();
-  return crypto.timingSafeEqual(a, b);
+  const a = await sha256Hex(input);
+  const b = await sha256Hex(password);
+  return timingSafeEqualHex(a, b);
 }
 
 /** 从请求 Cookie 中解析会话 */
-export function sessionFromCookieHeader(cookieHeader: string | null): boolean {
+export async function sessionFromCookieHeader(cookieHeader: string | null): Promise<boolean> {
   if (!cookieHeader) return false;
   const cookies = cookieHeader.split(';');
   for (const c of cookies) {
