@@ -3,7 +3,7 @@ import { guardRequest } from '@/lib/api-guard';
 import { checkUpstreamAllowed, isBlockedByDNS, isValidProxyUrl } from '@/lib/ssrf';
 import { rewriteM3u8 } from '@/lib/m3u8';
 
-export const runtime = 'nodejs';
+export const runtime = 'edge';
 
 const TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT || '8000', 10);
 const MAX_RETRIES = parseInt(process.env.MAX_RETRIES || '1', 10);
