@@ -112,6 +112,7 @@ const MAX_ATTEMPTS = 10;
 const WINDOW_MS = 10 * 60 * 1000;
 
 export function checkRateLimit(ip: string): boolean {
+  ensureCleanupTimer();
   const now = Date.now();
   const entry = attemptMap.get(ip);
   if (!entry || now > entry.resetAt) {
@@ -128,7 +129,14 @@ export function clearRateLimit(ip: string): void {
 }
 
 // 定期清理过期限流记录，避免长期运行下 Map 膨胀
-if (typeof setInterval === 'function') {
+// 注意：Edge/Workers 运行时禁止在模块顶层调用 setInterval（启动即抛
+// "Disallowed operation called within global scope"，全部 API 路由 500），
+// 因此改为首次限流检查时（即请求处理上下文中）再惰性启动。
+let cleanupStarted = false;
+function ensureCleanupTimer(): void {
+  if (cleanupStarted) return;
+  cleanupStarted = true;
+  if (typeof setInterval !== 'function') return;
   const timer = setInterval(() => {
     const now = Date.now();
     for (const [ip, entry] of attemptMap) {

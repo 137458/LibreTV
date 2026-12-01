@@ -22,6 +22,16 @@ const nextConfig: NextConfig = {
   env: { APP_VERSION: readAppVersion() },
   // 采集站/豆瓣等上游地址在运行时由用户配置，构建期无法枚举，关闭图片优化改用 <img>
   images: { unoptimized: true },
+  webpack: (config, { nextRuntime }) => {
+    // Edge（Cloudflare Workers）下没有 __dirname：next/server 内嵌的
+    // ua-parser-js 在模块顶层引用 __dirname，Worker 启动即抛
+    // ReferenceError: __dirname is not defined，全部 API 路由 500。
+    // 让 webpack 把 Edge 构建中的 __dirname 替换成 '/'。
+    if (nextRuntime === 'edge') {
+      config.node = { ...config.node, __dirname: 'mock' };
+    }
+    return config;
+  },
 };
 
 export default nextConfig;
