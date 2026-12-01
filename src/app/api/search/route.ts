@@ -37,6 +37,34 @@ const SEARCH_MAX_PAGES = (() => {
 })();
 
 /**
+ * 搜索并发上限：全部源同时发出时，DoH 校验 + 上游请求互相排队，
+ * 单源 8s 请求超时先到，50 个源会全军覆没（探活单个源时无排队，所以能通）。
+ * 环境变量 SEARCH_CONCURRENCY 可配，默认 10，钳制 1–20。
+ */
+const SEARCH_CONCURRENCY = (() => {
+  const n = parseInt(process.env.SEARCH_CONCURRENCY || '10', 10);
+  if (!Number.isFinite(n)) return 10;
+  return Math.min(20, Math.max(1, n));
+})();
+
+/** 限流执行：一次只跑 limit 个任务，按下标回填结果，顺序与输入一致。 */
+export async function runWithConcurrencyLimit<T>(
+  tasks: Array<() => Promise<T>>,
+  limit: number
+): Promise<T[]> {
+  const results: T[] = new Array(tasks.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    while (next < tasks.length) {
+      const i = next++;
+      results[i] = await tasks[i]();
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/**
  * 单源总死线（毫秒）：该源所有分页请求必须在时限内完成，到点中断在途请求并标记超时。
  * 没有它时慢源最坏要等「首页 8s + 后续页并行 8s」，拖垮整体响应。
  * 环境变量 SEARCH_SOURCE_TIMEOUT_MS 可配，默认 10s。
@@ -54,7 +82,8 @@ function isTimeoutError(err: unknown): boolean {
 }
 
 /**
- * 服务端聚合搜索：并行请求所有选中源，任一源失败不影响整体。
+ * 服务端聚合搜索：分批请求所有选中源（SEARCH_CONCURRENCY 路并行，避免全量并发挤爆死线），
+ * 任一源失败不影响整体。
  * 每个源先取第一页并读取 pagecount，再并行抓取后续页（上限 SEARCH_MAX_PAGES），
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
@@ -227,7 +256,10 @@ export async function POST(req: Request) {
 
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd)));
+    const outcomes = await runWithConcurrencyLimit(
+      sources.map((source) => () => searchSource(source, wd)),
+      SEARCH_CONCURRENCY
+    );
     const payload = aggregateOutcomes(outcomes, wd, filterAdult);
     setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
@@ -248,12 +280,13 @@ export async function POST(req: Request) {
 
       // 逐源结算即推送；outcomes 按下标回填保证聚合顺序稳定
       const outcomes: SourceSearchOutcome[] = new Array(sources.length);
-      await Promise.all(
-        sources.map(async (source, i) => {
+      await runWithConcurrencyLimit(
+        sources.map((source, i) => async () => {
           const outcome = await searchSource(source, wd);
           outcomes[i] = outcome;
           send({ type: 'source', ...outcome });
-        })
+        }),
+        SEARCH_CONCURRENCY
       );
 
       const payload = aggregateOutcomes(outcomes, wd, filterAdult);

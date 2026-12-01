@@ -5,7 +5,61 @@
  *（https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/）。
  * 只取 A(1)/AAAA(28) 记录；CNAME 链由解析器在 Answer 中一并返回。
  */
+
+/**
+ * DoH 解析结果缓存。
+ *
+ * 一次搜索里，searchSource 与 fetchUpstream（逐跳重定向校验）会对同一主机各查一次；
+ * 50 个源并行时就是上百次 DoH，互相排队挤爆单源 10s 死线。
+ * 60s TTL + 并发去重把重复查询压成一次。
+ *
+ * 安全说明：缓存只影响「校验用」的解析结果，实际出网请求仍按主机名由运行时重新解析，
+ * 不会把连接钉死在旧 IP 上；只缓存非空结果，解析失败/空结果下次重新查。
+ * 60s 与常见 DNS TTL 同量级，不会实质扩大 DNS 重绑定窗口。
+ */
+const DNS_CACHE_TTL_MS = 60_000;
+const DNS_CACHE_MAX = 500;
+const dnsCache = new Map<string, { ips: string[]; expiresAt: number }>();
+const dnsInflight = new Map<string, Promise<string[]>>();
+
+function getCachedIPs(hostname: string): string[] | undefined {
+  const entry = dnsCache.get(hostname);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    dnsCache.delete(hostname);
+    return undefined;
+  }
+  return entry.ips;
+}
+
+function putCachedIPs(hostname: string, ips: string[]): void {
+  if (ips.length === 0) return;
+  if (dnsCache.size >= DNS_CACHE_MAX) {
+    const now = Date.now();
+    for (const [k, v] of dnsCache) if (now > v.expiresAt) dnsCache.delete(k);
+    if (dnsCache.size >= DNS_CACHE_MAX) dnsCache.clear();
+  }
+  dnsCache.set(hostname, { ips, expiresAt: Date.now() + DNS_CACHE_TTL_MS });
+}
+
 async function resolveHostIPs(hostname: string): Promise<string[]> {
+  const cached = getCachedIPs(hostname);
+  if (cached) return cached;
+  const inflight = dnsInflight.get(hostname);
+  if (inflight) return inflight;
+  const promise = resolveHostIPsUncached(hostname)
+    .then((ips) => {
+      putCachedIPs(hostname, ips);
+      return ips;
+    })
+    .finally(() => {
+      if (dnsInflight.get(hostname) === promise) dnsInflight.delete(hostname);
+    });
+  dnsInflight.set(hostname, promise);
+  return promise;
+}
+
+async function resolveHostIPsUncached(hostname: string): Promise<string[]> {
   const ips: string[] = [];
   await Promise.allSettled(
     (['A', 'AAAA'] as const).map(async (type) => {
